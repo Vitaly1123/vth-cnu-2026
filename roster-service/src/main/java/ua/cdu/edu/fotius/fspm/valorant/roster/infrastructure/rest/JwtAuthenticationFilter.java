@@ -31,6 +31,7 @@ public class JwtAuthenticationFilter implements HttpServerFilter {
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
 
     private static final String LOGIN_PATH = "/api/v1/auth/login";
+    private static final String HEALTH_PATH = "/api/v1/health";
     private static final String AUTH_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
 
@@ -46,8 +47,9 @@ public class JwtAuthenticationFilter implements HttpServerFilter {
             HttpRequest<?> request,
             ServerFilterChain chain) {
 
-        // Login is public — clients need this endpoint to obtain a token
-        if (request.getPath().equals(LOGIN_PATH)) {
+        // Login and health check are public — clients need login to obtain a token
+        // and pre-warming / probes call /api/v1/health without authentication
+        if (request.getPath().equals(LOGIN_PATH) || request.getPath().equals(HEALTH_PATH)) {
             return chain.proceed(request);
         }
 

@@ -65,14 +65,14 @@ export async function apiFetch(url, options = {}) {
     }
 }
 
-export function prewarmCloudServices() {
+export function prewarmCloudServices(rosterBase = ROSTER_SERVICE, analyticsBase = ANALYTICS_SERVICE) {
     // Warmup the cloud services by calling their health endpoints
     // This is a fire-and-forget call, so we don't need to wait for it
-    if (ROSTER_SERVICE && ROSTER_SERVICE !== 'mock') {
-        fetch(`${ROSTER_SERVICE}/health`).catch(() => {});
+    if (rosterBase && rosterBase !== 'mock') {
+        fetch(`${rosterBase}/api/v1/health`).catch(() => {});
     }
-    if (ANALYTICS_SERVICE && ANALYTICS_SERVICE !== 'mock') {
-        fetch(`${ANALYTICS_SERVICE}/health`).catch(() => {});
+    if (analyticsBase && analyticsBase !== 'mock') {
+        fetch(`${analyticsBase}/api/v1/health`).catch(() => {});
     }
 }
 
@@ -85,18 +85,22 @@ function mockServerLinks(roster) {
     const id = roster.id;
     const links = { self: { href: `/api/v1/rosters/${id}`, method: 'GET' } };
     const members = roster.members || [];
+    const activeUserId = localStorage.getItem('user_id') || CURRENT_USER_ID;
+    const isCaptain = !roster.captainId || roster.captainId === activeUserId;
     if (roster.status === 'DRAFT') {
         links.add_agent = { href: `/api/v1/rosters/${id}/agents`, method: 'POST' };
-        links.transfer_captain = { href: `/api/v1/rosters/${id}/captain`, method: 'PUT' };
-        if (members.length >= 5) links.lock_in = { href: `/api/v1/rosters/${id}/lock`, method: 'POST' };
+        if (isCaptain) {
+            links.transfer_captain = { href: `/api/v1/rosters/${id}/captain`, method: 'PUT' };
+            if (members.length >= 2) links.lock_in = { href: `/api/v1/rosters/${id}/lock`, method: 'POST' };
+        }
         for (const m of members) {
             links[`remove_agent_${m.agentKey}`] = { href: `/api/v1/rosters/${id}/agents/${m.agentKey}`, method: 'DELETE' };
         }
     } else if (roster.status === 'LOCKED') {
-        links.unlock = { href: `/api/v1/rosters/${id}/unlock`, method: 'POST' };
+        if (isCaptain) links.unlock = { href: `/api/v1/rosters/${id}/unlock`, method: 'POST' };
         links.submit_match = { href: `${ANALYTICS_SERVICE}/api/v1/matches/submit`, method: 'POST' };
     } else if (roster.status === 'ARCHIVED') {
-        links.unarchive = { href: `/api/v1/rosters/${id}/unarchive`, method: 'POST' };
+        if (isCaptain) links.unarchive = { href: `/api/v1/rosters/${id}/unarchive`, method: 'POST' };
     }
     return links;
 }
@@ -214,10 +218,11 @@ export async function loadRoster() {
     }
 
     try {
+        const activeUserId = localStorage.getItem('user_id') || CURRENT_USER_ID;
         // Hardcoded roster URL with our fixed ID. In real life this would be provided from roster selection UI or by the component caller.
         const res = await apiFetch(`${ROSTER_SERVICE}/api/v1/rosters/r-101`, {
             headers: { 
-                'X-Player-Id': CURRENT_USER_ID,
+                'X-Player-Id': activeUserId,
                 'Authorization': `Bearer ${token}`
             }
         });
@@ -234,7 +239,25 @@ export async function loadRoster() {
     }
 }
 
+function showRosterError(title, message) {
+    const target = document.getElementById('roster-feedback') || document.getElementById('match-result-card');
+    if (!target) return;
+    target.innerHTML = `
+        <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
+            <span class="font-teko text-xl text-red-300 uppercase">${title}</span>
+            <div class="text-xs font-mono text-gray-300 mt-1">${message}</div>
+        </div>
+    `;
+}
+
+function clearRosterFeedback() {
+    const feedback = document.getElementById('roster-feedback');
+    if (feedback) feedback.innerHTML = '';
+}
+
 export function renderRosterUI(roster, reason = 'unknown') {
+    currentRoster = roster;
+    clearRosterFeedback();
     // Handle null roster state
     if (!roster) {
         const authBox = document.getElementById('auth-box');
@@ -292,11 +315,12 @@ export function renderRosterUI(roster, reason = 'unknown') {
     `;
 
     const grid = document.getElementById('agents-grid');
-    grid.innerHTML = '';
+    const transferCaptainLink = roster._links && roster._links.transfer_captain;
 
     // OpenAPI contract says members is always an array; guard anyway so an empty
     // (or malformed) roster still renders the 5 slot placeholders instead of crashing.
     const members = Array.isArray(roster.members) ? roster.members : [];
+    const slotCards = [];
 
     // Render slots 1-5
     for (let i = 0; i < 5; i++) {
@@ -309,8 +333,12 @@ export function renderRosterUI(roster, reason = 'unknown') {
             
             const removeLink = roster._links && roster._links[`remove_agent_${member.agentKey}`];
             const hasRemovePermission = removeLink !== undefined;
+            const isCurrentCaptain = roster.captainId
+                ? member.playerId === roster.captainId
+                : member.roleType === 'CAPTAIN';
+            const canTransferCaptain = Boolean(transferCaptainLink) && !isCurrentCaptain;
             
-            grid.innerHTML += `
+            slotCards.push(`
                 <div class="bg-valodark/90 border border-gray-700/80 rounded-lg p-3 flex items-center space-x-3 clip-card">
                     <img src="${agentIcon}"
                          class="w-14 h-14 rounded object-cover bg-gray-950 border border-gray-800">
@@ -322,24 +350,38 @@ export function renderRosterUI(roster, reason = 'unknown') {
                         </div>
                         <span class="text-[10px] font-mono text-gray-400 uppercase tracking-widest block">${member.playerTag || member.playerId}</span>
                     </div>
-                    ${hasRemovePermission ? `
-                    <button onclick="removeAgent('${member.agentKey}')" class="text-gray-400 hover:text-red-500 hover:bg-red-900/20 p-1 rounded transition">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M18 6l-12 12"></path>
-                            <path d="M6 6l12 12"></path>
-                        </svg>
-                    </button>
-                    ` : ''}
+                    <div class="flex items-center space-x-1">
+                        ${canTransferCaptain ? `
+                        <button type="button"
+                                data-transfer-captain="${member.playerId}"
+                                class="transfer-captain-btn text-[10px] font-mono uppercase tracking-wider px-2 py-1 rounded border border-amber-500/50 text-amber-300 hover:bg-amber-500/20 transition">
+                            Make Captain
+                        </button>
+                        ` : ''}
+                        ${hasRemovePermission ? `
+                        <button onclick="removeAgent('${member.agentKey}')" class="text-gray-400 hover:text-red-500 hover:bg-red-900/20 p-1 rounded transition">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M18 6l-12 12"></path>
+                                <path d="M6 6l12 12"></path>
+                            </svg>
+                        </button>
+                        ` : ''}
+                    </div>
                 </div>
-            `;
+            `);
         } else {
-            grid.innerHTML += `
+            slotCards.push(`
                 <div class="border-2 border-dashed border-gray-800 rounded-lg p-3 flex items-center justify-center space-x-2 text-gray-600 font-mono text-xs clip-card min-h-[72px]">
                     <span>+ SLOT #${slot} EMPTY</span>
                 </div>
-            `;
+            `);
         }
     }
+
+    grid.innerHTML = slotCards.join('');
+    grid.querySelectorAll('.transfer-captain-btn').forEach((btn) => {
+        btn.addEventListener('click', () => transferCaptain(btn.dataset.transferCaptain));
+    });
 
     const actionsBox = document.getElementById('hateoas-actions');
     actionsBox.innerHTML = '';
@@ -490,6 +532,73 @@ window.removeAgent = async (agentKey) => {
 
     loadRoster();
 };
+
+export async function transferCaptain(newCaptainId) {
+    if (!currentRoster) {
+        const message = 'Roster not available. Please try again later.';
+        showRosterError('Transfer Captain Failed', message);
+        return { ok: false, message };
+    }
+
+    const transferLink = currentRoster._links && currentRoster._links.transfer_captain;
+    if (!transferLink) {
+        const message = 'This roster does not offer a transfer captain action.';
+        showRosterError('Transfer Captain Failed', message);
+        return { ok: false, message };
+    }
+
+    if (ROSTER_SERVICE === 'mock') {
+        currentRoster.captainId = newCaptainId;
+        currentRoster.members = (currentRoster.members || []).map(m => ({
+            ...m,
+            roleType: m.playerId === newCaptainId ? 'CAPTAIN' : 'PLAYER'
+        }));
+        currentRoster._links = mockServerLinks(currentRoster);
+        renderRosterUI(currentRoster);
+        return { ok: true, status: 200 };
+    }
+
+    const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
+    const activeUserId = localStorage.getItem('user_id') || CURRENT_USER_ID;
+
+    try {
+        const res = await apiFetch(resolveHalUrl(transferLink.href), {
+            method: transferLink.method || 'PUT',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Player-Id': activeUserId,
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ newCaptainId })
+        });
+
+        if (res.ok) {
+            await loadRoster();
+            return { ok: true, status: res.status };
+        }
+
+        const rawBody = await res.text();
+        let parsed = null;
+        try {
+            parsed = rawBody ? JSON.parse(rawBody) : null;
+        } catch {
+            parsed = null;
+        }
+        const errorMessage =
+            parsed?._embedded?.errors?.[0]?.message ||
+            parsed?.message ||
+            (rawBody && rawBody.trim()) ||
+            `Roster service returned ${res.status}`;
+        showRosterError('Transfer Captain Failed', errorMessage);
+        return { ok: false, status: res.status, code: parsed?.code, message: errorMessage };
+    } catch (e) {
+        const errorMessage = e?.message || 'Unknown error';
+        showRosterError('Transfer Captain Failed', errorMessage);
+        return { ok: false, message: errorMessage };
+    }
+}
+
+window.transferCaptain = transferCaptain;
 
 async function executeHalAction(link) {
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';

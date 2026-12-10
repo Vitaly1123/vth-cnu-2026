@@ -45,5 +45,18 @@ class RankCalculatorBDDTest {
                     () -> client.toBlocking().exchange(req, String.class));
             assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
         }
+
+        @Test
+        @DisplayName("WHEN GET /api/v1/health THEN returns 200 OK with UP status")
+        void testHealthEndpointReturns200() {
+            var req = HttpRequest.GET("/api/v1/health");
+            var res = client.toBlocking().exchange(req, String.class);
+
+            assertEquals(HttpStatus.OK, res.getStatus());
+            String body = res.body();
+            assertNotNull(body);
+            assertTrue(body.contains("\"status\":\"UP\""), "Expected status UP, got: " + body);
+            assertTrue(body.contains("\"service\":\"rank-calculator-service\""), "Expected service name, got: " + body);
+        }
     }
 }
